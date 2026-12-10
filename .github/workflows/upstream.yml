@@ -1,0 +1,35 @@
+name: Upstream watch
+
+# Once a day, for each package: a newer upstream release becomes a branch, is built and proven by CI,
+# and only then proposed as a pull request (watch.yml).
+
+on:
+  schedule:
+    - cron: '41 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-watch
+  cancel-in-progress: false
+
+jobs:
+  lem:
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/watch.yml
+    with:
+      package: lem
+      upstream: lem-project/lem
+
+  qlot:
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/watch.yml
+    with:
+      package: qlot
+      upstream: fukamachi/qlot
