@@ -1,0 +1,65 @@
+name: CI
+
+# Builds qlot, then Lem with that qlot, from this tree's PKGBUILDs (the files beside them, not the tag's)
+# in a clean Arch container, then proves both in another (packaging/test/prove.sh): installed by
+# pacman, lem-ncurses opening files in a terminal and quitting, lem's SDL2 window on a virtual display
+# closing on C-x C-c. The upstream watch calls this on its bump branch before it opens a pull request.
+
+on:
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: The branch or commit to build and test
+        required: true
+        type: string
+      artifact:
+        description: The name of the packages' artifact (one per caller in a run)
+        required: false
+        type: string
+        default: lem-and-qlot
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: build and prove lem and qlot
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+      - name: Build qlot, then Lem with it, in a clean Arch container
+        run: |
+          mkdir -p out
+          timeout 2400 docker run --rm -v "$PWD/packaging/arch:/arch:ro" -v "$PWD/out:/out" archlinux:latest bash -euo pipefail -c '
+            pacman -Syu --noconfirm --needed base-devel sudo git >/dev/null
+            useradd -m builder
+            echo "builder ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/builder
+            cp -r /arch /home/builder/b && chown -R builder: /home/builder/b
+            sudo -Hu builder bash -euo pipefail -c "cd ~/b/qlot && makepkg -s --noconfirm"
+            pacman -U --noconfirm /home/builder/b/qlot/qlot-[0-9]*.pkg.tar.zst >/dev/null
+            sudo -Hu builder bash -euo pipefail -c "cd ~/b/lem && makepkg -s --noconfirm"
+            cp /home/builder/b/qlot/qlot-[0-9]*.pkg.tar.zst /home/builder/b/lem/lem-[0-9]*.pkg.tar.zst /out/'
+          ls -l out
+      - name: Prove them, in another clean Arch container
+        run: |
+          mkdir -p shot
+          timeout 1500 docker run --rm -e SHOT=/shot/lem-sdl2.png -v "$PWD/shot:/shot" -v "$PWD/out:/p:ro" \
+            -v "$PWD/packaging/test:/t:ro" archlinux:latest timeout 1400 bash /t/prove.sh /p
+      - name: A first start without a network, in an Arch system with them installed
+        run: |
+          timeout 900 docker run --name lem-installed -v "$PWD/out:/p:ro" archlinux:latest timeout 840 bash -euo pipefail -c '
+            pacman -Syu --noconfirm >/dev/null
+            pacman -U --noconfirm /p/qlot-[0-9]*.pkg.tar.zst /p/lem-[0-9]*.pkg.tar.zst >/dev/null'
+          docker commit lem-installed lem-installed:ci >/dev/null && docker rm lem-installed >/dev/null
+          timeout 600 docker run --rm --network none -v "$PWD/packaging/test:/t:ro" lem-installed:ci timeout 540 bash /t/offline.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.artifact || 'lem-and-qlot' }}
+          path: |
+            out/*.pkg.tar.zst
+            shot/lem-sdl2.png

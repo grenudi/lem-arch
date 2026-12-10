@@ -1,0 +1,67 @@
+# Lem for [grenudi]: the Common Lisp editor and IDE, with both of its frontends - `lem` opens a window
+# (SDL2, upstream's default), `lem-ncurses` runs in a terminal. Built from the upstream release tag;
+# qlot fetches the Lisp libraries Lem's qlfile.lock pins (by commit, or by Quicklisp dist version).
+# relocate.lisp, beside this file, makes each saved image find its foreign libraries and fonts where
+# package() puts them, not in the build tree.
+pkgname=lem
+pkgver=2.3.0
+pkgrel=1
+pkgdesc='Common Lisp editor and IDE: lem (SDL2 window) and lem-ncurses (terminal)'
+arch=('x86_64')
+url='https://github.com/lem-project/lem'
+license=('MIT')
+# openssl-3: cl+ssl, as Lem's lock pins it, opens libcrypto.so.3 (Arch's openssl is 4)
+# sbcl: the saved images compile and load SBCL's contribs and user extensions at run time, and M-x slime
+#   starts it with micros (installed in /usr/share/lem/micros)
+# libffi: cffi's calls into SDL2 and the others
+# Two prebuilt libraries come from upstream as they are: Lem's terminal.so (libvterm built in) and
+# async-process's libasyncprocess.so; both are installed in /usr/lib/lem.
+depends=('sbcl' 'ncurses' 'sdl2-compat' 'sdl2_image' 'sdl2_ttf' 'openssl-3' 'libffi')
+makedepends=('git' 'qlot')
+optdepends=('wl-clipboard: the clipboard in lem-ncurses, on Wayland'
+            'xclip: the clipboard in lem-ncurses, on X11'
+            'fd: fast fuzzy file search')
+options=('!strip' '!debug')   # stripping breaks a saved SBCL image
+_files=(relocate.lisp)
+source=("lem-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+for _f in "${_files[@]}"; do
+  source+=("${_f}::https://raw.githubusercontent.com/grenudi/lem-arch/lem-v${pkgver}-${pkgrel}/packaging/arch/lem/${_f}")
+done
+sha256sums=('7391380b6b6a7560c61ed104e02015830905efbee2b05ccecf4c7cdb2c4164fe'
+            'a02986cc8a6d8cfbbb781b1f9f1108994d257269bf3061bb444cdcb4f2d23a22')
+
+# _image SCRIPT OUT: upstream's build script for one frontend, in a fresh SBCL with relocate.lisp loaded
+# first (its save hook), the image saved as OUT. Not through make: qlot would take make's LISP for its
+# own. Each frontend in its own image: loading the second after the first trips SBCL's package lock on
+# Lem's local nicknames. The debugger is off, so any error fails the build.
+_image() {
+  sbcl --dynamic-space-size 4GiB --noinform --no-sysinit --no-userinit --disable-debugger \
+    --load "${srcdir}/relocate.lisp" --load .qlot/setup.lisp --load "scripts/$1"
+  mv lem "$2"
+}
+
+build() {
+  cd "lem-${pkgver}"
+  qlot install
+  _image build-ncurses.lisp lem-ncurses.image
+  _image build-sdl2.lisp lem-sdl2.image
+}
+
+package() {
+  cd "lem-${pkgver}"
+  install -Dm755 lem-sdl2.image "${pkgdir}/usr/bin/lem"
+  install -Dm755 lem-ncurses.image "${pkgdir}/usr/bin/lem-ncurses"
+  install -dm755 "${pkgdir}/usr/lib/lem"
+  install -m755 lib/* "${pkgdir}/usr/lib/lem/"
+  install -dm755 "${pkgdir}/usr/share/lem"
+  cp -r "${srcdir}/lem-micros" "${pkgdir}/usr/share/lem/micros"
+  rm -rf "${pkgdir}/usr/share/lem/micros/.git"
+  install -dm755 "${pkgdir}/usr/share/lem/sdl2"
+  cp -r frontends/sdl2/resources "${pkgdir}/usr/share/lem/sdl2/"
+  sed 's|/usr/local/bin/lem|/usr/bin/lem|' scripts/install/lem-sdl2.desktop |
+    install -Dm644 /dev/stdin "${pkgdir}/usr/share/applications/lem.desktop"
+  sed -e 's|/usr/local/bin/lem|/usr/bin/lem-ncurses|' -e 's|^Name=Lem$|Name=Lem (terminal)|' scripts/install/lem-ncurses.desktop |
+    install -Dm644 /dev/stdin "${pkgdir}/usr/share/applications/lem-ncurses.desktop"
+  install -Dm644 scripts/install/lem.svg "${pkgdir}/usr/share/icons/hicolor/scalable/apps/lem.svg"
+  install -Dm644 LICENCE "${pkgdir}/usr/share/licenses/lem/LICENCE"
+}

@@ -1,0 +1,35 @@
+name: Attach
+
+# By hand: a release's packages built again by the package conveyor (arch-release.yml) and attached, a
+# file already there replaced - for a Lem release made before [grenudi] served its qlot, or a build that
+# failed for a reason outside the package. [grenudi] is added for the build's depends.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release tag (qlot-vPKGVER-PKGREL or lem-vPKGVER-PKGREL)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: attach-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  attach:
+    name: the package conveyor
+    permissions:
+      contents: write
+    uses: linux-package-distribution-oco/conveyor/.github/workflows/arch-release.yml@v1
+    with:
+      tag: ${{ inputs.tag }}
+      repositories: |
+        [[repository]]
+        name = "grenudi"
+        server = "https://grenudi.github.io/arch-repository/$arch"
+        fingerprint = "9D20247C632A47A6AEEA6753C388B6405FCCD5BE"
+        key = "https://grenudi.github.io/arch-repository/key.asc"

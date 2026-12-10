@@ -1,0 +1,31 @@
+# qlot for [grenudi]: Common Lisp's project-local library installer, which Lem's build needs and Arch
+# does not carry. Built from the upstream release tarball, which bundles its own libraries.
+pkgname=qlot
+pkgver=1.8.4
+pkgrel=1
+pkgdesc='Project-local library installer for Common Lisp'
+arch=('any')
+url='https://github.com/fukamachi/qlot'
+license=('MIT')
+depends=('sbcl' 'git' 'which')   # which: qlot's run.sh finds the Lisp with it
+source=("qlot-${pkgver}.tar.gz::${url}/releases/download/${pkgver}/qlot-${pkgver}.tar.gz")
+sha256sums=('1b97df7d7ac3b32f6350d0519a048792f2c4da497d43e6346bbe47e488b50ff4')
+
+build() {
+  cd qlot
+  # loading the systems once writes the files the bundled libraries generate (cl-unicode's tables),
+  # so the installed tree never needs to write into /usr/lib
+  sbcl --noinform --no-sysinit --no-userinit --non-interactive \
+    --load .bundle-libs/setup.lisp \
+    --eval '(asdf:load-asd (merge-pathnames "qlot.asd" (uiop:getcwd)))' \
+    --eval '(mapc (function asdf:load-system) (list :qlot :qlot/subcommands :qlot/cli :qlot/fetch))' >/dev/null
+}
+
+package() {
+  install -dm755 "${pkgdir}/usr/lib"
+  cp -r qlot "${pkgdir}/usr/lib/qlot"
+  install -dm755 "${pkgdir}/usr/bin"
+  printf '#!/bin/sh\nexec /usr/lib/qlot/scripts/run.sh "$@"\n' > "${pkgdir}/usr/bin/qlot"
+  chmod 755 "${pkgdir}/usr/bin/qlot"
+  install -Dm644 qlot/LICENSE.txt "${pkgdir}/usr/share/licenses/qlot/LICENSE.txt"
+}

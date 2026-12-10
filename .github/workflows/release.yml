@@ -1,0 +1,82 @@
+name: Release
+
+# A merged change to a package (packaging/arch/NAME/**) releases it: the tag NAME-v$pkgver-$pkgrel at
+# that commit, with its PKGBUILD attached. Then the package conveyor's arch-release.yml builds it from
+# that PKGBUILD in a clean Arch container and attaches the package and arch-packages.sha256, unsigned,
+# for [grenudi] (grenudi/arch-repository) to take, sign and serve. A push that changed no pkgver or
+# pkgrel releases nothing. qlot comes first: Lem's build takes it from [grenudi], so a Lem release made
+# before [grenudi] serves its qlot is attached again by hand (Attach, by its tag).
+
+on:
+  push:
+    branches: [main]
+    paths: ['packaging/arch/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    name: tag and release each new version
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      qlot: ${{ steps.release.outputs.qlot }}
+      lem: ${{ steps.release.outputs.lem }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: A release per package whose version is new
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for pkg in qlot lem; do
+            ver="$(sed -n 's/^pkgver=//p' "packaging/arch/$pkg/PKGBUILD")"
+            rel="$(sed -n 's/^pkgrel=//p' "packaging/arch/$pkg/PKGBUILD")"
+            tag="$pkg-v$ver-$rel"
+            # a release whose packages are attached is done; one without them (a run stopped after the
+            # release was made) is built again by this run
+            if gh release view "$tag" >/dev/null 2>&1; then
+              assets="$(gh release view "$tag" --json assets -q '.assets[].name')"
+              if grep -qx arch-packages.sha256 <<<"$assets"; then echo "$tag is already released"; continue; fi
+              echo "$tag is released without its packages: they are built again"
+              echo "$pkg=$tag" >> "$GITHUB_OUTPUT"; continue
+            fi
+            gh release create "$tag" "packaging/arch/$pkg/PKGBUILD" --target "$GITHUB_SHA" --title "$pkg $ver-$rel" \
+              --notes "$pkg $ver, package release $rel, for Arch Linux; served signed from [grenudi] (https://github.com/grenudi/arch-repository)."
+            echo "$pkg=$tag" >> "$GITHUB_OUTPUT"
+          done
+
+  qlot:
+    name: qlot, through the package conveyor
+    needs: tag
+    if: needs.tag.outputs.qlot != ''
+    permissions:
+      contents: write
+    uses: linux-package-distribution-oco/conveyor/.github/workflows/arch-release.yml@v1
+    with:
+      tag: ${{ needs.tag.outputs.qlot }}
+
+  lem:
+    name: lem, through the package conveyor
+    needs: [tag, qlot]
+    if: always() && needs.tag.outputs.lem != '' && (needs.qlot.result == 'success' || needs.qlot.result == 'skipped')
+    permissions:
+      contents: write
+    uses: linux-package-distribution-oco/conveyor/.github/workflows/arch-release.yml@v1
+    with:
+      tag: ${{ needs.tag.outputs.lem }}
+      repositories: |
+        [[repository]]
+        name = "grenudi"
+        server = "https://grenudi.github.io/arch-repository/$arch"
+        fingerprint = "9D20247C632A47A6AEEA6753C388B6405FCCD5BE"
+        key = "https://grenudi.github.io/arch-repository/key.asc"

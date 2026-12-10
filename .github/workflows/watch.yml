@@ -1,0 +1,110 @@
+name: Watch one upstream
+
+# Called by the upstream watch, once per package: is upstream's newest release (never a pre-release)
+# newer than our pkgver? If so, a branch upstream/PACKAGE-VERSION moves pkgver to it (pkgrel 1, new
+# checksums), CI builds and proves it, and only then a pull request is opened. Merging it releases the
+# package; nothing reaches pacman -Syu without that merge.
+
+on:
+  workflow_call:
+    inputs:
+      package:
+        description: The package (packaging/arch/PACKAGE/PKGBUILD)
+        required: true
+        type: string
+      upstream:
+        description: The upstream repository on GitHub (OWNER/NAME)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  bump:
+    name: newer ${{ inputs.package }} upstream?
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    outputs:
+      branch: ${{ steps.bump.outputs.branch }}
+      version: ${{ steps.bump.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Move pkgver to upstream's newest release, on a branch of its own
+        id: bump
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PKG: ${{ inputs.package }}
+          UPSTREAM: ${{ inputs.upstream }}
+        run: |
+          set -euo pipefail
+          # releases/latest is the newest release that is neither a draft nor a pre-release (Lem's nightlies are pre-releases)
+          new="$(gh api "repos/$UPSTREAM/releases/latest" -q .tag_name | sed 's/^v//')"
+          cur="$(sed -n 's/^pkgver=//p' "packaging/arch/$PKG/PKGBUILD")"
+          echo "upstream $new, packaged $cur"
+          [[ "$new" =~ ^[0-9][0-9A-Za-z.]*$ ]] || { echo "upstream's newest release '$new' is not a version" >&2; exit 1; }
+          if [ "$new" = "$cur" ] || [ "$(printf '%s\n%s\n' "$cur" "$new" | sort -V | tail -n1)" != "$new" ]; then echo "nothing newer"; exit 0; fi
+          branch="upstream/$PKG-$new"
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then echo "$branch is already proposed"; exit 0; fi
+          timeout 600 docker run --rm -e NEW="$new" -v "$PWD/packaging/arch/$PKG:/arch" archlinux:latest bash -euo pipefail -c '
+            pacman -Syu --noconfirm --needed pacman-contrib sudo >/dev/null
+            useradd -m builder && cp -r /arch /home/builder/a && chown -R builder: /home/builder/a
+            sudo -Hu builder bash -euo pipefail -c "cd ~/a && sed -i \"s/^pkgver=.*/pkgver=$NEW/; s/^pkgrel=.*/pkgrel=1/\" PKGBUILD && updpkgsums"
+            cp /home/builder/a/PKGBUILD /arch/PKGBUILD'
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -c "$branch"
+          git add "packaging/arch/$PKG/PKGBUILD"
+          git commit -m "feat: $PKG $new"
+          git push origin "$branch"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          echo "version=$new" >> "$GITHUB_OUTPUT"
+
+  prove:
+    name: build and prove it
+    needs: bump
+    if: needs.bump.outputs.branch != ''
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.bump.outputs.branch }}
+      artifact: ${{ inputs.package }}-${{ needs.bump.outputs.version }}
+
+  withdraw:
+    name: take the branch back, its proof failed
+    needs: [bump, prove]
+    if: always() && needs.bump.outputs.branch != '' && needs.prove.result != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Delete it, so the next watch tries again (the failed run says why)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ needs.bump.outputs.branch }}
+        run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$BRANCH"
+
+  propose:
+    name: open the pull request
+    needs: [bump, prove]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ needs.bump.outputs.branch }}
+          VERSION: ${{ needs.bump.outputs.version }}
+          PKG: ${{ inputs.package }}
+          UPSTREAM: ${{ inputs.upstream }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh pr create -R "$GITHUB_REPOSITORY" --head "$BRANCH" --base main --title "feat: $PKG $VERSION" --body \
+            "$UPSTREAM released $VERSION: https://github.com/$UPSTREAM/releases/latest
+
+          Built and proven in clean Arch containers (lem-ncurses opens files and quits; lem's SDL2 window opens and closes; qlot initialises a project): $RUN
+
+          Merging releases $PKG-v$VERSION-1 and, through the package conveyor, serves it from [grenudi]. Read the upstream release notes first. For Lem: a new release's qlfile.lock may pin libraries that need a new depends (as cl+ssl needs openssl-3)."
