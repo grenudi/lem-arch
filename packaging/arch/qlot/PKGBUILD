@@ -1,7 +1,7 @@
 # qlot for [grenudi]: Common Lisp's project-local library installer, which Lem's build needs and Arch
 # does not carry. Built from the upstream release tarball, which bundles its own libraries.
 pkgname=qlot
-pkgver=1.8.4
+pkgver=1.8.7
 pkgrel=1
 pkgdesc='Project-local library installer for Common Lisp'
 arch=('any')
@@ -9,7 +9,7 @@ url='https://github.com/fukamachi/qlot'
 license=('MIT')
 depends=('sbcl' 'git' 'which')   # which: qlot's run.sh finds the Lisp with it
 source=("qlot-${pkgver}.tar.gz::${url}/releases/download/${pkgver}/qlot-${pkgver}.tar.gz")
-sha256sums=('1b97df7d7ac3b32f6350d0519a048792f2c4da497d43e6346bbe47e488b50ff4')
+sha256sums=('fbfcbfaceff3935d509a45e41c1913ae8d31857cf75b8f52c32435a2179c086f')
 
 build() {
   cd qlot
